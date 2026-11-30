@@ -18,6 +18,8 @@ class Situation:
     """What is going on around and with the robot. Kept up to date by the app. None means unknown."""
     robot_speech_end_time: Optional[float] = None # time.time() when the robot last stopped speaking
     robot_posture: Optional[str] = None
+    # time.time() since when the robot stays quiet until named. None when it isn't
+    quiet_until_named_since: Optional[float] = None
     # (time.time(), facing) observations from a detector, e.g. face detection. Use record_facing
     facing_observations: Deque[Tuple[float, bool]] = field(default_factory=lambda: deque(maxlen=1000))
 
@@ -89,6 +91,12 @@ PERSON_FACING_ROBOT = SituationField(
     "The fraction of time, from 0.0 to 1.0, that a person was facing you during the latest human utterance "
     "and the moment just before it. Detection can miss faces, so low values are weaker evidence than high ones.",
     lambda situation, query: situation.facing_fraction(query.start_time - FACING_LEAD_IN_SECONDS, time.time()),
+)
+
+QUIET_UNTIL_NAMED = SituationField(
+    "quiet_until_named",
+    "Whether you have been asked to be quiet, in words or in some other way, and have not been addressed by name since.",
+    lambda situation, query: situation.quiet_until_named_since is not None,
 )
 
 ROBOT_POSTURE = SituationField(

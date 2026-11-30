@@ -40,7 +40,9 @@ def main():
     def mute_mic_a_while(dur):
         nonlocal mute_mic_until
         mute_mic_until = max(mute_mic_until, time.time() + dur)
+    last_head_touch_time = 0
     def ontouch(data):
+        nonlocal last_head_touch_time
         for sensor in data:
             bodypart, touched = sensor[:2]
             if touched and bodypart == "Head":
@@ -48,6 +50,13 @@ def main():
                 mute_mic_a_while(3)
                 oai.cancel_current()
                 pts.stop_talking()
+                # Several touch events can arrive for one touch, so tell the model only once
+                if time.time() - last_head_touch_time > 2:
+                    situation.update(quiet_until_named_since=time.time())
+                    oai.add_system_message(
+                        "The user made a non verbal request for you to stop talking. "
+                    )
+                last_head_touch_time = time.time()
     api.event.TouchChanged.subscribe(ontouch)
 
     logfile = os.path.join(defs.LOG_DIR, datetime.now().strftime("dialogue_%Y-%m-%d_%H%M%S.log"))
@@ -120,7 +129,7 @@ def main():
         api_key=config.openai_api_key,
         conversation_prompt=config.get_prompt(),
         modules=[
-            GroupTurnTaking(),
+            GroupTurnTaking(robot_name=robot.capitalize()),
             ActionsInstruction(["wave", "shake your head", "dance", "play air guitar"], perform_robot_action),
             LookInstruction(get_head_cam_image),
         ],

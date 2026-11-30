@@ -280,21 +280,24 @@ class OaiChat:
                         self._start_tool_call(evt.get("name"), evt.get("arguments") or "{}"),
                     ))
                 elif t == "response.done":
-                    # Tool results can only be followed by a new response once the current one is done
-                    pending, self._pending_tool_calls = self._pending_tool_calls, []
-                    if not pending:
-                        self._cur_query.response_done = True
-                        try_set_query_done()
-                        return
                     output_items = evt.get("response", {}).get("output", [])
                     has_message = any(item.get("type") == "message" for item in output_items)
                     query = self._cur_query
+                    self._notify_response_done(query, spoke=has_message and not query.canceled)
+
+                    # Tool results can only be followed by a new response once the current one is done
+                    pending, self._pending_tool_calls = self._pending_tool_calls, []
+                    if not pending:
+                        query.response_done = True
+                        try_set_query_done()
+                        return
 
                     def finish_tool_calls():
                         results:List[ToolResult] = []
                         for call_id, future in pending:
                             result:ToolResult = future.result()
                             results.append(result)
+                            self._apply_situation_updates(result.situation_updates)
                             self._send_item({
                                 "type": "function_call_output",
                                 "call_id": call_id,
@@ -414,6 +417,21 @@ class OaiChat:
 
         return self._tool_executor.submit(run)
 
+    def _apply_situation_updates(self, updates:dict):
+        if updates:
+            try:
+                self.situation.update(**updates)
+            except Exception:
+                syslogger.exception(f"Situation update {updates} failed")
+
+    def _notify_response_done(self, query:Query, spoke:bool):
+        situation = self.situation.snapshot()
+        for module in self.modules:
+            try:
+                self._apply_situation_updates(module.response_done(situation, query, spoke))
+            except Exception:
+                syslogger.exception(f"response_done failed in {type(module).__name__}")
+
     def push_pcm16_frames(self, sample_rate:int, channel_cnt:int, frames:np.ndarray):
         if self._listening:
             self.silero.push_pcm16_frames(sample_rate, channel_cnt, frames)
@@ -431,4 +449,13 @@ class OaiChat:
         self._cur_query.canceled = True
         if self.state != self.STATE_IDLE:
             self._send_data({"type": "response.cancel"})
+
+    def add_system_message(self, text:str):
+        """Adds a system message to the conversation without asking for a response.
+        The model takes it into account from the next utterance on."""
+        self._send_item({
+            "type": "message",
+            "role": "system",
+            "content": [{"type": "input_text", "text": text}],
+        })
 
