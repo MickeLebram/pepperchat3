@@ -1,10 +1,11 @@
-from typing import Callable, List
+from typing import Callable, Dict, List
 
 from apidefs import api, rc
 import traceback
 import defs
 import threading, time, json, os
 from datetime import datetime
+import nao_custom_animation
 from pepper_text_speaker import PepperTextSpeaker
 import pcm_utils
 import subtitles
@@ -22,14 +23,17 @@ import utils
 from PIL import Image
 import io
 
+
 def main():
     syslogger.debug("main")
     gui.show_init_dialog()
     robot = api.ALSystem.robotName()
     print("robot", robot)
-    cleanups:List[Callable[[], None]] = [] # Called before exit
 
-    if robot == "nao":
+    cleanups:List[Callable[[], None]] = [] # Called before exit
+    IS_NAO = robot == "nao"
+    IS_PEPPER = robot == "pepper"
+    if IS_NAO:
         api.ALMemory.insertData("NaoSchool/Disabled", True)
         api.ALAutonomousLife.stopFocus()
         cleanups.append(lambda: api.ALMemory.insertData("NaoSchool/Disabled", False))
@@ -82,24 +86,27 @@ def main():
             syslogger.info(query)
             log_query(query)
 
-
-    def perform_robot_action(action:str):
-        animation = None
-        if action == "wave":
-            animation = "animations/Stand/Gestures/Hey_1"
-        elif action == "shake your head":
-            animation = "animations/Stand/Reactions/ShakeBody_1"
-        elif action == "dance":
-            if robot == "pepper": # OBS! Nao ramlar när den kör funny dancer
-                animation = "animations/Stand/Waiting/FunnyDancer_1"
-            else:
-                animation = "animations/Stand/Waiting/KungFu_1"
-        elif action == "play air guitar":
-            animation = "animations/Stand/Waiting/AirGuitar_1"
-        if animation:
+    actions:Dict[str, Callable[[None], bool]] = {}
+    def add_animation_action(action:str, animation):
+        def run():
             threading.Thread(target=AnimationRunner.run, args=[animation], daemon=True).start()
             return True
+        actions[action] = run
+
+    add_animation_action("wave", "animations/Stand/Gestures/Hey_1")
+    add_animation_action("shake your head", "animations/Stand/Reactions/ShakeBody_1")
+    add_animation_action("play air guitar", "animations/Stand/Waiting/AirGuitar_1")
+    if IS_PEPPER:
+        add_animation_action("dance", "animations/Stand/Waiting/FunnyDancer_1")
+    if IS_NAO: # OBS! Nao ramlar när den kör funny dancer
+        add_animation_action("dance", "animations/Stand/Waiting/KungFu_1")
+
+        
+    def perform_robot_action(action:str):
+        if cbk := actions.get(action):
+            return cbk()
         return False
+
 
     def get_head_cam_image() -> bytes:
         """Get jpeg bytes from an image captured with the head cam"""
@@ -129,8 +136,9 @@ def main():
         api_key=config.openai_api_key,
         conversation_prompt=config.get_prompt(),
         modules=[
-            GroupTurnTaking(robot_name=robot.capitalize()),
-            ActionsInstruction(["wave", "shake your head", "dance", "play air guitar"], perform_robot_action),
+            GroupTurnTaking(robot_name=robot.capitalize() if robot else "Pepper"),
+            # ActionsInstruction(["wave", "shake your head", "dance", "play air guitar"], perform_robot_action),
+            ActionsInstruction(list(actions.keys()), perform_robot_action),
             LookInstruction(get_head_cam_image),
         ],
         situation=situation,

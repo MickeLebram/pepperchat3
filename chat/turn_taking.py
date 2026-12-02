@@ -109,8 +109,7 @@ class GroupTurnTaking(InstructionModule):
     def handle_tool_call(self, name, args, situation, query):
         if name == STAY_QUIET_UNTIL_NAMED_TOOL["name"]:
             # The start time is the utterance's, so the acknowledgement in this query doesn't end the quiet state
-            return ToolResult({"status": "ok"},
-                              situation_updates={"quiet_until_named_since": query.start_time})
+            return ToolResult({"status": "ok"}, situation_updates={"quiet_until_named_since": query.start_time})
         if name == IGNORE_UTTERANCE_TOOL["name"]:
             return ToolResult({"status": "ok"}, silent=True)
         return super().handle_tool_call(name, args, situation, query)

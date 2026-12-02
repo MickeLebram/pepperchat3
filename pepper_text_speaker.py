@@ -52,7 +52,6 @@ class PepperTextSpeaker:
         self.subtitle_server = subtitle_server
         self.worker = PepperTextSpeaker.Worker(self)
         self._speaking = threading.Event()
-        self.tts = api.ALAnimatedSpeech
 
     def stop_talking(self):
         self.worker.done = True

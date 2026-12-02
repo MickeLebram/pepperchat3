@@ -232,7 +232,7 @@ class OaiChat:
                     self._set_state(self.STATE_IDLE)
 
                 evt = json.loads(message)
-                # syslogger.debug(f"EVENT:{(time.time() - self._cur_query.start_time):.1f} {json.dumps(evt)}")
+                syslogger.debug(f"EVENT:{(time.time() - self._cur_query.start_time):.1f} {json.dumps(evt)}")
 
                 t = evt.get("type", "")
                 if t == "error":
