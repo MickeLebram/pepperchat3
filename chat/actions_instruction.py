@@ -30,6 +30,9 @@ class ActionsInstruction(InstructionModule):
                 → You may call robot_action with action="wave"
                 → Respond with something like "Hi! Nice to meet you."
 
+                User: "Stop", "Thats enough", or similar wording
+                → Call robot_action with action="stop"
+                
                 Never claim that you performed a physical action unless you used
                 robot_action.
             """),

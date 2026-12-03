@@ -5,7 +5,7 @@ import traceback
 import defs
 import threading, time, json, os
 from datetime import datetime
-import nao_custom_animation
+import motion
 from pepper_text_speaker import PepperTextSpeaker
 import pcm_utils
 import subtitles
@@ -22,6 +22,7 @@ from utils import AnimationRunner
 import utils
 from PIL import Image
 import io
+import animation_collection
 
 
 def main():
@@ -86,22 +87,8 @@ def main():
             syslogger.info(query)
             log_query(query)
 
-    actions:Dict[str, Callable[[None], bool]] = {}
-    def add_animation_action(action:str, animation):
-        def run():
-            threading.Thread(target=AnimationRunner.run, args=[animation], daemon=True).start()
-            return True
-        actions[action] = run
-
-    add_animation_action("wave", "animations/Stand/Gestures/Hey_1")
-    add_animation_action("shake your head", "animations/Stand/Reactions/ShakeBody_1")
-    add_animation_action("play air guitar", "animations/Stand/Waiting/AirGuitar_1")
-    if IS_PEPPER:
-        add_animation_action("dance", "animations/Stand/Waiting/FunnyDancer_1")
-    if IS_NAO: # OBS! Nao ramlar när den kör funny dancer
-        add_animation_action("dance", "animations/Stand/Waiting/KungFu_1")
-
-        
+    actions={anim.name:anim.run_managed for anim in animation_collection.get_robot_animations(robot)}
+    actions["stop"] = lambda: motion.AnimationManager.stop_current() or True
     def perform_robot_action(action:str):
         if cbk := actions.get(action):
             return cbk()

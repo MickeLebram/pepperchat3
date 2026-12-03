@@ -6,39 +6,6 @@ from typing import Callable, Dict, List
 from apidefs import api
 from motion import AnimationManager, CustomAnimation
 
-class CustomMotionRunner:
-    _thread:threading.Thread = None
-    _motions:Dict[str, Callable[[None], None]] = {}
-    _stopping = threading.Event()
-    @classmethod
-    def is_running(cls):
-        return cls._thread and cls._thread.is_alive()
-    
-    @classmethod
-    def run(cls, motion_name:str):
-        return cls._motions.get(motion_name)()
-    
-    @classmethod
-    def stop_current(cls):
-        if cls._thread and cls._thread.is_alive():
-            cls._stopping.set()
-            while cls._thread.is_alive():
-                time.sleep(.1)
-
-    @classmethod
-    def get_motions(cls):
-        return cls._motions
-
-    @classmethod
-    def add_motion(cls, name, cbk):
-        def run():
-            cls.stop_current()
-            cls._stopping.clear()
-            cls._thread = threading.Thread(target=cbk, daemon=True)
-            cls._thread.start()
-            return True
-        cls._motions[name] = run
-
 _NEUTRAL_POSTURE = {                                                                                                                                                                                                                                                                                        
     "HeadYaw": 0.0,                                                                                                                                                                                                                                                                      
     "HeadPitch": 0.0,                                                                                                                                                                                                                                                                    
@@ -175,9 +142,13 @@ def _dance(stop_event:threading.Event):
 def _look_straight_ahead(stop_event:threading.Event):
     api.ALMotion.setAngles(['HeadYaw', 'HeadPitch'],[0,0],.2)
     
+animations:List[CustomAnimation] = []
+def _add(a:CustomAnimation)->CustomAnimation:
+    animations.append(a)
+    return a
 
-DANCE = CustomAnimation("dance", _dance)
-LOOK_STRAIGHT_AHEAD = CustomAnimation("look straight ahead", _look_straight_ahead)
+DANCE = _add(CustomAnimation("dance", _dance))
+LOOK_STRAIGHT_AHEAD = _add(CustomAnimation("look straight ahead", _look_straight_ahead))
 
 
 if __name__ == "__main__":

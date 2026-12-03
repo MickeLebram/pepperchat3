@@ -1,5 +1,6 @@
 import atexit
 import traceback
+from motion import AnimationManager
 import subtitles
 
 import threading
@@ -63,7 +64,7 @@ class PepperTextSpeaker:
     
     def say(self, text:str):
         self._speaking.set()
-        api.ALAnimatedSpeech.say(text)
+        AnimationManager.animate_speech(text)
         self._speaking.clear()
 
     def push_text(self, text:str):

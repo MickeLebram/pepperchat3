@@ -4,6 +4,7 @@ import time
 import traceback
 from typing import Callable, Dict, List
 from apidefs import api
+from syslogger import syslogger
 
 class ClearWaitableEvent:
     def __init__(self, initially_set = False):
@@ -36,10 +37,14 @@ class Animation:
     def __init__(self, name:str):
         self.name = name
         self._running = ClearWaitableEvent()
-    def run(self):
+    def run_blocking(self):
         pass
     def run_managed(self):
-        AnimationManager.run(self)
+        if self.can_run():
+            AnimationManager.run_animation(self)
+            return True
+        return False
+    
     def can_run(self):
         return True
     def is_running(self):
@@ -55,25 +60,26 @@ class AnimationManager:
     _running = ClearWaitableEvent()
     _animating_speech = ClearWaitableEvent()
     @classmethod
-    def run(cls, animation:Animation):
+    def run_animation(cls, animation:Animation):
         cls._starting.wait_clear()
         cls._starting.set()
-        cls._running.set()
         def stop_and_run():
-            cls.stop_current()
+            cls.stop_current(True)
+            cls._animating_speech.wait_clear()
             cls._current_anim = animation
-            animation.run()
+            cls._running.set()
             cls._starting.clear()
-            animation._running.wait_clear()
+            animation.run_blocking()
             cls._running.clear()
         threading.Thread(target=stop_and_run, daemon=True).start()
 
     @classmethod
-    def stop_current(cls):
-        if cls._current_anim and cls._current_anim.is_running():
+    def stop_current(cls, wait=False):
+        if cls._current_anim:
             cls._current_anim.stop()
             print("stopping current")
-            cls._running.wait_clear()
+            if wait:
+                cls._running.wait_clear()
 
     @classmethod
     def is_running(cls):
@@ -81,32 +87,46 @@ class AnimationManager:
 
     @classmethod
     def animate_speech(cls, text:str):
-        """Blocking until speech is done"""
+        """
+        Safer alternative to ALAnimatedSpeech.say(), which gestures can clash with custom animations
+            Uses body language when no other animation is running
+            Blocking until speech is done, just as ALAnimatedSpeech.say()
+        """
+        api.ALTextToSpeech.stopAll()
+        cls._animating_speech.wait_clear()
         posture_filter = f"animations/{api.ALRobotPosture.getPosture()}/BodyTalk/Speaking"
         anims = [a for a in api.ALAnimationPlayer._getAnimations() if a.startswith(posture_filter)]
-        done = threading.Event()
-        def speak():
-            api.ALTextToSpeech.say(text)
-            done.set()
-        threading.Thread(target=speak, daemon=True).start()
-        while not done.is_set():
-            if not cls.is_running():
-                cls._animating_speech.set()
-                api.ALAnimationPlayer.run(random.choice(anims))
-                cls._animating_speech.clear()
-                done.wait(.5)
+        speech_done = threading.Event()
+        anim_fut:api.robot_client.RemoteFuture = None
+        def animate():
+            nonlocal anim_fut
+            while not speech_done.is_set():
+                if not cls.is_running():
+                    cls._animating_speech.set()
+                    anim = random.choice(anims)
+                    anim_fut = api.robot_client.call_async(api.ALAnimationPlayer.run, anim)
+                    anim_fut.wait()
+                    cls._animating_speech.clear()
+                    speech_done.wait(.5)
+        threading.Thread(target=animate, daemon=True).start()
+        api.ALTextToSpeech.say(text)
+        speech_done.set()
+        if anim_fut:
+            anim_fut.cancel()
+        cls._animating_speech.clear()
 
 class OnboardAnimation(Animation):
     def __init__(self, name, path):
         super().__init__(name)
         self.path = path
         self.remote_future:api.robot_client.RemoteFuture = None
-    def run(self):
+    def run_blocking(self):
+        self.stop()
+        self._running.wait_clear()
         self._running.set()
-        def anim_done(fut):
-            self.remote_future = None
-            self._running.clear()
-        self.remote_future = api.robot_client.call_async(api.ALAnimationPlayer.run, self.path).on_done(anim_done)
+        self.remote_future = api.robot_client.call_async(api.ALAnimationPlayer.run, self.path)
+        self.remote_future.wait()
+        self._running.clear()
     def stop(self):
         try:
             if self.remote_future:
@@ -119,13 +139,13 @@ class CustomAnimation(Animation):
         super().__init__(name)
         self._run_func = run_func
         self._stop_event = threading.Event()
-    def run(self):
-        self._stop_event.clear()
+    def run_blocking(self):
+        self.stop()
+        self._running.wait_clear()
         self._running.set()
-        def runit():
-            self._run_func(self._stop_event)
-            self._running.clear()
-        threading.Thread(target=runit, daemon=True).start()
+        self._stop_event.clear()
+        self._run_func(self._stop_event)
+        self._running.clear()
     def can_run(self):
         return True
     def stop(self):
@@ -141,6 +161,8 @@ if __name__ == "__main__":
         done.set()
     threading.Thread(target=speak, daemon=True).start()
     anim = OnboardAnimation("wave", "animations/Stand/Gestures/Hey_1")
+    anim.run_managed()
+    time.sleep(8)
     anim.run_managed()
     done.wait()
 

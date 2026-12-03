@@ -1,0 +1,18 @@
+from typing import List
+from motion import Animation, OnboardAnimation
+
+_common_onboard = {
+    "wave" : "animations/Stand/Gestures/Hey_1",
+    "shake your head" : "animations/Stand/Reactions/ShakeBody_1",
+    "play air guitar" : "animations/Stand/Waiting/AirGuitar_1",
+}
+
+def get_robot_animations(robot_name:str)->List[Animation]:
+    ret = [OnboardAnimation(name, path) for name, path in _common_onboard.items()]
+    if robot_name.lower() == "pepper":
+        ret.append(OnboardAnimation("dance", "animations/Stand/Waiting/FunnyDancer_1"))
+    elif robot_name.lower() == "nao":
+        import nao_custom_animation
+        ret.extend(nao_custom_animation.animations)
+    return ret
+    
