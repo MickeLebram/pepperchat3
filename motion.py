@@ -59,11 +59,12 @@ class AnimationManager:
     _starting = ClearWaitableEvent()
     _running = ClearWaitableEvent()
     _animating_speech = ClearWaitableEvent()
+    _speech_animations_by_posture:Dict[str,List[str]] = {}
     @classmethod
     def run_animation(cls, animation:Animation):
         cls._starting.wait_clear()
         cls._starting.set()
-        def stop_and_run():
+        def doit():
             cls.stop_current(True)
             cls._animating_speech.wait_clear()
             cls._current_anim = animation
@@ -71,7 +72,7 @@ class AnimationManager:
             cls._starting.clear()
             animation.run_blocking()
             cls._running.clear()
-        threading.Thread(target=stop_and_run, daemon=True).start()
+        threading.Thread(target=doit, daemon=True).start()
 
     @classmethod
     def stop_current(cls, wait=False):
@@ -90,16 +91,22 @@ class AnimationManager:
         """
         Safer alternative to ALAnimatedSpeech.say(), which gestures can clash with custom animations
             Uses body language when no other animation is running
-            Blocking until speech is done, just as ALAnimatedSpeech.say()
+            Blocking until speech is done, just as ALAnimatedSpeech.say() does
         """
         api.ALTextToSpeech.stopAll()
         cls._animating_speech.wait_clear()
-        posture_filter = f"animations/{api.ALRobotPosture.getPosture()}/BodyTalk/Speaking"
-        anims = [a for a in api.ALAnimationPlayer._getAnimations() if a.startswith(posture_filter)]
         speech_done = threading.Event()
         anim_fut:api.robot_client.RemoteFuture = None
-        def animate():
+        def animate_while_speaking():
             nonlocal anim_fut
+            posture = api.ALRobotPosture.getPosture()
+            if posture.startswith("Stand"):
+                posture="Stand"
+            posture_filter = f"animations/{posture}/BodyTalk/Speaking"
+            anims = [a for a in api.ALAnimationPlayer._getAnimations() if a.startswith(posture_filter)]
+            if not anims:
+                syslogger.info(f"No speech animations found for posture:{posture}")
+                return
             while not speech_done.is_set():
                 if not cls.is_running():
                     cls._animating_speech.set()
@@ -107,8 +114,8 @@ class AnimationManager:
                     anim_fut = api.robot_client.call_async(api.ALAnimationPlayer.run, anim)
                     anim_fut.wait()
                     cls._animating_speech.clear()
-                    speech_done.wait(.5)
-        threading.Thread(target=animate, daemon=True).start()
+                speech_done.wait(.5)
+        threading.Thread(target=animate_while_speaking, daemon=True).start()
         api.ALTextToSpeech.say(text)
         speech_done.set()
         if anim_fut:

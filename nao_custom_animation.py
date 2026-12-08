@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from dataclasses import dataclass
 import threading
 import time
@@ -34,8 +35,8 @@ _NEUTRAL_POSTURE = {
 }
 
 
-def _set_posture_with_safe_speed(posture:Dict[str,float]):
-    api.ALMotion.angleInterpolationWithSpeed(list(posture.keys()), list(posture.values()), 0.5)
+def _set_posture_with_speed(posture:Dict[str,float], fraction_of_max_speed:float):
+    api.ALMotion.angleInterpolationWithSpeed(list(posture.keys()), list(posture.values()), fraction_of_max_speed)
 
 def _set_posture(posture:Dict[str,float], dur):
     api.ALMotion.angleInterpolation(list(posture.keys()), [[ang] for ang in posture.values()], [[dur] for _ in range(len(posture))], True)    
@@ -61,6 +62,7 @@ def _mirror(pose:dict[str, float]) -> dict[str, float]:
 def _dance(stop_event:threading.Event):
     LEFT = 0
     RIGHT = 1
+    safe_speed = .5
     def set_posture(posture:Dict[str,float], dur):
         if not stop_event.is_set():
             _set_posture(posture, dur)
@@ -93,7 +95,7 @@ def _dance(stop_event:threading.Event):
             "LHipRoll":.4, 
             "HeadYaw":1.2
         })
-        _set_posture_with_safe_speed(arm_in[LEFT] | arm_in[RIGHT])
+        _set_posture_with_speed(arm_in[LEFT] | arm_in[RIGHT], safe_speed)
         dur = 1
         for _ in range(cnt):
             for side in [LEFT, RIGHT]:
@@ -127,7 +129,7 @@ def _dance(stop_event:threading.Event):
             "LWristYaw": -1.29,
             "LHand": 0
         })
-        _set_posture_with_safe_speed(down[LEFT] | down[RIGHT])
+        _set_posture_with_speed(down[LEFT] | down[RIGHT], safe_speed)
         set_posture(over[LEFT], dur)
         for _ in range(cnt):
             set_posture(out[LEFT], dur)
@@ -141,7 +143,66 @@ def _dance(stop_event:threading.Event):
 
 def _look_straight_ahead(stop_event:threading.Event):
     api.ALMotion.setAngles(['HeadYaw', 'HeadPitch'],[0,0],.2)
-    
+
+
+@contextmanager
+def _ctx_no_autonoumus_movement():
+    """Turns breathing and background movement off, as they would move joints too. Restores them afterwards"""
+    breath = {chain_end: api.ALMotion.getBreathEnabled(chain_end) for chain_end in ["Head", "LArm", "RArm", "Legs"]}
+    background = api.ALBackgroundMovement.isEnabled()
+    api.ALBackgroundMovement.setEnabled(False)
+    api.ALMotion.setBreathEnabled("Body", False)
+    try:
+        yield
+    finally:
+        for chain_end, enabled in breath.items():
+            api.ALMotion.setBreathEnabled(chain_end, enabled)
+        api.ALBackgroundMovement.setEnabled(background)
+
+
+@contextmanager
+def _ctx_stand_on_one_leg(left:bool):
+    LIFT_POSTURE = {'HipPitch': -1.15, 'KneePitch': 2.1, 'AnklePitch': -0.78}
+    support_leg = "LLeg" if left else "RLeg"
+    other_leg = "RLeg" if left else "LLeg"
+    other_leg_joint_names = [other_leg[0] + joint for joint in LIFT_POSTURE]
+    def set_other_leg_angs(angs):
+        api.ALMotion.angleInterpolationWithSpeed(other_leg_joint_names, angs, .2)
+    with _ctx_no_autonoumus_movement():
+        api.ALRobotPosture.goToPosture("StandInit", 0.8)
+        api.ALMotion.wbEnable(True)
+        api.ALMotion.wbFootState("Fixed", support_leg)
+        api.ALMotion.wbEnableBalanceConstraint(True, support_leg)
+        stand_angles = api.ALMotion.getAngles(other_leg_joint_names, False)
+        is_balanced = api.ALMotion.wbGoToBalance(support_leg, 1)
+        if is_balanced:
+            api.ALMotion.wbFootState("Free", other_leg)
+            set_other_leg_angs(list(LIFT_POSTURE.values()))
+        try:
+            yield
+        finally:
+            set_other_leg_angs(stand_angles)
+            api.ALMotion.wbFootState("Fixed", "Legs")
+            api.ALMotion.wbEnable(False)
+            api.ALRobotPosture.goToPosture("Stand", 0.5)
+
+def _flap(flaps, max_speed_fraction = .3, stop_event:threading.Event = None):
+    up=1.2
+    down=0.2
+    left_arm_down = {"LShoulderRoll": down, "LShoulderPitch": 1.5, "LElbowYaw": -1.57, "LElbowRoll": -0.05, "LWristYaw": 0.0, "LHand": 1.0}
+    _set_posture_with_speed(left_arm_down | _mirror(left_arm_down), max_speed_fraction)
+    def go(ang):
+        _set_posture_with_speed({"LShoulderRoll":ang, "RShoulderRoll":-ang}, max_speed_fraction)
+
+    for i in range(flaps):
+        if not stop_event or not stop_event.is_set():
+            go(up)
+            go(down)
+
+def _flap_on_one_leg(stop_event:threading.Event):
+    with _ctx_stand_on_one_leg(left=True):
+        _flap(3, .4, stop_event)
+
 animations:List[CustomAnimation] = []
 def _add(a:CustomAnimation)->CustomAnimation:
     animations.append(a)
@@ -149,22 +210,22 @@ def _add(a:CustomAnimation)->CustomAnimation:
 
 DANCE = _add(CustomAnimation("dance", _dance))
 LOOK_STRAIGHT_AHEAD = _add(CustomAnimation("look straight ahead", _look_straight_ahead))
-
+FLAP_LIKE_A_BIRD = _add(CustomAnimation("flap like a bird", lambda stop_event: _flap(5, .6, stop_event)))
+FLAP_ON_ONE_LEG = _add(CustomAnimation("flap like a bird standing on one leg", _flap_on_one_leg))
 
 if __name__ == "__main__":
     api.robot_client.init("192.168.0.147")
-    api.ALAudioDevice.setOutputVolume(50)
+    api.ALAudioDevice.setOutputVolume(40)
     done = threading.Event()
     AnimationManager.animate_speech("Hello")
+    print(api.ALRobotPosture.getPosture())
     def speak():
-        AnimationManager.animate_speech("For camera-based human posture recognition in Python, there are several mature computer vision frameworks that can run in real time using an ordinary RGB camera, without requiring specialized hardware or depth sensors.")
-        AnimationManager.animate_speech("For camera-based human posture recognition in Python, there are several mature computer vision frameworks that can run in real time using an ordinary RGB camera, without requiring specialized hardware or depth sensors.")
         AnimationManager.animate_speech("For camera-based human posture recognition in Python, there are several mature computer vision frameworks that can run in real time using an ordinary RGB camera, without requiring specialized hardware or depth sensors.")
         done.set()
     threading.Thread(target=speak, daemon=True).start()
-    anim = DANCE
-    anim.run_managed()
-    time.sleep(5)
-    anim.stop()
+    # anim = DANCE
+    # anim.run_managed()
+    # time.sleep(5)
+    # anim.stop()
     while not done.is_set():
         time.sleep(.5)
