@@ -116,7 +116,12 @@ class AnimationManager:
                     cls._animating_speech.clear()
                 speech_done.wait(.5)
         threading.Thread(target=animate_while_speaking, daemon=True).start()
-        api.ALTextToSpeech.say(text)
+        try:
+            api.ALTextToSpeech.say(text)
+        except Exception as e:
+            # An exception is raised if ALTextToSpeech.stopAll() is called during speech
+            if str(e) != "Future canceled.":
+                traceback.print_exc()
         speech_done.set()
         if anim_fut:
             anim_fut.cancel()
@@ -145,18 +150,18 @@ class CustomAnimation(Animation):
     def __init__(self, name:str, run_func:Callable[[threading.Event], None]):
         super().__init__(name)
         self._run_func = run_func
-        self._stop_event = threading.Event()
+        self._evt_cancel = threading.Event()
     def run_blocking(self):
         self.stop()
         self._running.wait_clear()
         self._running.set()
-        self._stop_event.clear()
-        self._run_func(self._stop_event)
+        self._evt_cancel.clear()
+        self._run_func(self._evt_cancel)
         self._running.clear()
     def can_run(self):
         return True
     def stop(self):
-        self._stop_event.set()
+        self._evt_cancel.set()
 
 
 
@@ -164,14 +169,13 @@ if __name__ == "__main__":
     api.robot_client.init("192.168.0.147")
     done = threading.Event()
     def speak():
-        AnimationManager.animate_speech("For camera-based human posture recognition in Python, there are several mature computer vision frameworks that can run in real time using an ordinary RGB camera, without requiring specialized hardware or depth sensors.")
+        AnimationManager.animate_speech("bla bla bla, " * 20)
         done.set()
     threading.Thread(target=speak, daemon=True).start()
-    anim = OnboardAnimation("wave", "animations/Stand/Gestures/Hey_1")
-    anim.run_managed()
-    time.sleep(8)
-    anim.run_managed()
-    done.wait()
+    input("sdf")
+    api.ALTextToSpeech.stopAll()
+    input("sddfh")
+
 
     
 

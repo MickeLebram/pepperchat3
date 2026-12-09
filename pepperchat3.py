@@ -18,7 +18,6 @@ from chat.look_instruction import LookInstruction
 import gui
 from syslogger import syslogger
 from config import config
-from utils import AnimationRunner
 import utils
 from PIL import Image
 import io
@@ -51,12 +50,12 @@ def main():
         for sensor in data:
             bodypart, touched = sensor[:2]
             if touched and bodypart == "Head":
-                syslogger.info("Head touched, please be quiet")
-                mute_mic_a_while(3)
-                oai.cancel_current()
-                pts.stop_talking()
                 # Several touch events can arrive for one touch, so tell the model only once
                 if time.time() - last_head_touch_time > 2:
+                    syslogger.info("Head touched, please be quiet")
+                    #mute_mic_a_while(3)
+                    oai.cancel_current()
+                    pts.stop_talking()
                     situation.update(quiet_until_named_since=time.time())
                     oai.add_system_message(
                         "The user made a non verbal request for you to stop talking. "

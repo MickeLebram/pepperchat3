@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QStandardItemModel, QStandardItem
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 import sys
+import animation_collection
 from apidefs import api
 import defs
 import subtitles
@@ -22,7 +23,6 @@ from config import show_config_dlg
 from chat.oaichat import OaiChat
 from chat.query import Query
 from syslogger import syslogger
-from utils import AnimationRunner
 _active_tasks = []
 
 
@@ -141,76 +141,6 @@ class LogViewer(QDialog):
         syslogger.addHandler(handler)
         handler.emitter.log_message.connect(self.log_view.appendPlainText)
 
-
-class AnimationBrowser(QDialog):
-    def __init__(self, parent):
-        super().__init__(parent=parent)
-        show_msg(parent, 
-                 "Warning!\n" +
-                 "Some animations may cause the robot to fall.\n" +
-                 "Always be prepared to catch it."
-        )
-        self.setWindowTitle("Animation Browser")
-        layout = QVBoxLayout(self)
-        self.tree = QTreeView()
-        self.model = QStandardItemModel()
-        self.model.setHorizontalHeaderLabels(["Animations"])
-
-        self.tree.setModel(self.model)
-        self.tree.clicked.connect(self.on_item_clicked)
-        self.tree.doubleClicked.connect(self.on_item_doubleclicked)
-        layout.addWidget(self.tree)
-        self.btn_play = QPushButton("Play")
-        self.btn_play.clicked.connect(self.play_selected)
-        layout.addWidget(self.btn_play)
-        self.btn_stop = QPushButton("Stop")
-        self.btn_stop.clicked.connect(AnimationRunner.stop_current)
-        layout.addWidget(self.btn_stop)
-        self.resize(600,400)
-
-        def populate():
-            root = self.model.invisibleRootItem()
-            nodes = {}
-            for anim_path in AnimationRunner.get_animations():
-                if "dance" in anim_path.lower():
-                    print(anim_path)
-                parent = root
-                current_path = ""
-                for part in anim_path.split("/"):
-                    current_path = f"{current_path}/{part}" if current_path else part
-
-                    if current_path not in nodes:
-                        item = QStandardItem(part)
-                        item.setEditable(False)
-                        item.setData(current_path, Qt.UserRole)
-
-                        parent.appendRow(item)
-                        nodes[current_path] = item
-
-                    parent = nodes[current_path]
-            print("anims loaded")
-        populate()
-        self.tree.expandToDepth(1)
-
-    def play_selected(self):
-        if not self.tree.selectedIndexes():
-            return
-        item = self.model.itemFromIndex(self.tree.selectedIndexes()[0])
-        if item.rowCount() != 0:
-            return
-        path = item.data(Qt.UserRole)
-
-        AnimationRunner.run(path)
-        config.last_browsed_anim = path
-        config.save()
-    
-    def on_item_clicked(self, index):
-        self.btn_play.setEnabled(self.model.itemFromIndex(index).rowCount() == 0)
-    
-    def on_item_doubleclicked(self, index):
-        if self.model.itemFromIndex(index).rowCount() == 0:
-            self.play_selected()
-
 class MainWindow(QWidget):
     def __init__(self, oai:OaiChat):
         super().__init__()
@@ -328,11 +258,8 @@ class MainWindow(QWidget):
             group_motion = QGroupBox("Motion")
             group_motion.setLayout(QVBoxLayout())
             layout.addWidget(group_motion)
-            add_button(group_motion.layout(), "Look straight", lambda: api.ALMotion.setAngles(['HeadYaw', 'HeadPitch'],[0,0],.2))
-            def browse_animations():
-                AnimationBrowser(self).show()
-
-            add_button(group_motion.layout(), "Animations...", browse_animations)
+            for anim in animation_collection.get_robot_animations(api.ALSystem.robotName()):
+                add_button(group_motion.layout(), anim.name, anim.run_managed)
 
         chat_display = ChatDisplay(oai)
         # chat_display.append('<span style="color:green">Connected</span>')
@@ -347,7 +274,6 @@ class MainWindow(QWidget):
             if self.cur_tts_speed != slide_tts_speed.value():
                 self.cur_tts_speed = slide_tts_speed.value()
                 api.ALTextToSpeech.setParameter("speed", self.cur_tts_speed)
-
         self.sparse_updater = QTimer(self)
         self.sparse_updater.timeout.connect(sparse_update)
         self.sparse_updater.start(100)

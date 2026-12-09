@@ -438,7 +438,7 @@ class OaiChat:
 
     def set_listening(self, listening:bool):
         if self._listening != listening:
-            print("listening:",listening)
+            syslogger.info(f"listening:{listening}")
             self._listening = listening
             for cbk in self.listening_state_change_callbacks:
                 cbk(listening)

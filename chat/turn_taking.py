@@ -116,8 +116,7 @@ class GroupTurnTaking(InstructionModule):
 
     def response_done(self, situation, query, spoke):
         # Speaking to a later utterance means the robot was named, which ends the quiet state
-        if (spoke and situation.quiet_until_named_since is not None
-                and query.start_time > situation.quiet_until_named_since):
+        if (spoke and situation.quiet_until_named_since is not None and query.start_time > situation.quiet_until_named_since):
             return {"quiet_until_named_since": None}
         return {}
 

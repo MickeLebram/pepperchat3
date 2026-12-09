@@ -34,7 +34,7 @@ class PepperTextSpeaker:
                         elif not pepper_speak.speaking:
                             sentences = self.sentences.copy()
                             sentence = sentences[next_sentence_idx]
-                            threading.Thread(target=pepper_speak.say, args=[sentence], daemon=True).start()
+                            threading.Thread(target=pepper_speak._say, args=[sentence], daemon=True).start()
                             #print("say:",sentence)
                             next_sentence_idx += 1
                             if pepper_speak.subtitle_server:
@@ -54,6 +54,11 @@ class PepperTextSpeaker:
         self.worker = PepperTextSpeaker.Worker(self)
         self._speaking = threading.Event()
 
+    def _say(self, text:str):
+        self._speaking.set()
+        AnimationManager.animate_speech(text)
+        self._speaking.clear()
+
     def stop_talking(self):
         self.worker.done = True
         api.ALTextToSpeech.stopAll()
@@ -62,10 +67,6 @@ class PepperTextSpeaker:
     def speaking(self):
         return self._speaking.is_set()
     
-    def say(self, text:str):
-        self._speaking.set()
-        AnimationManager.animate_speech(text)
-        self._speaking.clear()
 
     def push_text(self, text:str):
         if self.worker.done:
