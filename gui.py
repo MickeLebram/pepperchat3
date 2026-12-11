@@ -23,6 +23,7 @@ from config import show_config_dlg
 from chat.oaichat import OaiChat
 from chat.query import Query
 from syslogger import syslogger
+import chat.situation
 _active_tasks = []
 
 
@@ -100,7 +101,13 @@ class ChatDisplay(QTextEdit):
 
         def append(q:Query):
             if q.done:
-                self.append(f"<i>{q.query_text}</i><br>{q.response_text}<br>")
+                response = q.response_text
+                if not response:
+                    if q.ignored:
+                        response = "[Not addressed to the robot]"
+                    if chat.situation.QuietUntilNamed.get_value():
+                        response = "[Robot is quiet until addressed by name]"
+                self.append(f"<i>{q.query_text}</i><br>{response}<br>")
         self.worker.signal_query.connect(append)
         oai.query_update_callbacks.append(lambda q:self.worker.signal_query.emit(q))
 
