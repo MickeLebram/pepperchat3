@@ -1,3 +1,5 @@
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import dataclasses
 import threading
 import time
@@ -6,103 +8,68 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, List, Optional, Tuple
 from chat.query import Query
 
-# A facing observation counts for this long unless a newer one says otherwise. Bridges short
-# detection dropouts; assumes observations keep arriving while a person is facing the robot
-FACING_HOLD_SECONDS = .5
-# Facing the robot just before speaking also suggests addressing it
-FACING_LEAD_IN_SECONDS = 1.0
-
-
-@dataclass
-class Situation:
-    """What is going on around and with the robot. Kept up to date by the app. None means unknown."""
-    robot_speech_end_time: Optional[float] = None # time.time() when the robot last stopped speaking
-    robot_posture: Optional[str] = None
-    # time.time() since when the robot stays quiet until named. None when it isn't
-    quiet_until_named_since: Optional[float] = None
-    # (time.time(), facing) observations from a detector, e.g. face detection. Use record_facing
-    facing_observations: Deque[Tuple[float, bool]] = field(default_factory=lambda: deque(maxlen=1000))
-
-    def __post_init__(self):
-        self._lock = threading.Lock()
-
-    def record_facing(self, facing:bool):
-        with self._lock:
-            self.facing_observations.append((time.time(), facing))
-
-    def is_facing(self) -> bool:
-        """Whether a person is facing the robot right now, with the same hold as facing_fraction."""
-        now = time.time()
-        return any(facing and now - observation_time <= FACING_HOLD_SECONDS
-                   for observation_time, facing in list(self.facing_observations)[-20:])
-
-    def facing_fraction(self, start_time:float, end_time:float, step:float = .1) -> Optional[float]:
-        """Fraction of the time between start_time and end_time that a person was facing the robot.
-        None if nothing has ever been observed, e.g. when no detector is running."""
-        observations = list(self.facing_observations)
-        if not observations or end_time <= start_time:
-            return None
-        # Only facing observations matter: a sample counts as facing if one was made within the hold time.
-        # "Not facing" observations are ignored, so the hold also bridges dropouts that start with one
-        facing_times = [observation_time for observation_time, facing in observations if facing]
-        facing_samples = 0
-        sample_count = 0
-        i = -1 # Index of the latest facing observation at or before t
-        t = start_time
-        while t <= end_time:
-            while i + 1 < len(facing_times) and facing_times[i + 1] <= t:
-                i += 1
-            if i >= 0 and t - facing_times[i] <= FACING_HOLD_SECONDS:
-                facing_samples += 1
-            sample_count += 1
-            t += step
-        return facing_samples / sample_count
-
-    def update(self, **fields):
-        """Sets several fields at once, so a snapshot never contains only some of them."""
-        with self._lock:
-            for name, value in fields.items():
-                if name not in {f.name for f in dataclasses.fields(self)}:
-                    raise AttributeError(f"Situation has no field {name}")
-                setattr(self, name, value)
-
-    def snapshot(self) -> "Situation":
-        with self._lock:
-            return dataclasses.replace(self, facing_observations=deque(self.facing_observations))
-
-
-@dataclass(frozen=True)
 class SituationField:
-    """A value the model sees in the situation message."""
-    name: str
-    description: str # Explanation for the model
-    get_value: Callable[[Situation, Query], Any] # Value at the given utterance. None means unknown
+    """What is going on around and with the robot when a query starts.
+    Kept up to date by the app. None means unknown."""
+    _name = ""
+    _description = ""
+    _value = None
+    @classmethod
+    def _setup(cls, name, description, value = None):
+        cls._name=name
+        cls._description=description
+        cls._value = value
+    @classmethod
+    def _on_query_start(cls, query:Query):
+        pass
+    @classmethod
+    def get_name(cls):
+        return cls._name
+    @classmethod
+    def get_description(cls):
+        return cls._description
+    @classmethod
+    def get_value(cls):
+        return cls._value
 
 
-TIME_SINCE_ROBOT_SPEECH_END = SituationField(
+class TimeSinceRobotSpeechEnd(SituationField):
+    _speech_end_time: float = None
+    @classmethod
+    def _on_query_start(cls, query:Query):
+        cls._value = None if cls._speech_end_time is None else max(0.0, query.start_time - cls._speech_end_time)
+    @classmethod
+    def speech_ended(cls):
+        cls._speech_end_time = time.time()
+TimeSinceRobotSpeechEnd._setup(
     "time_since_robot_speech_end_seconds",
-    "The elapsed time in seconds between the end of your last spoken turn and the beginning of the latest human utterance.",
-    lambda situation, query: (None if situation.robot_speech_end_time is None
-                              else max(0.0, query.start_time - situation.robot_speech_end_time)),
+    "The elapsed time in seconds between the end of your last spoken turn and the beginning of the latest human utterance."
 )
 
-PERSON_FACING_ROBOT = SituationField(
+
+class PersonFacingRobot(SituationField):
+    _get_facing_fraction = None
+    _lead_in_seconds = 1.0
+    @classmethod
+    def set_provider(cls, cbk):
+        cls._get_facing_fraction = cbk
+    @classmethod
+    def _on_query_start(cls, query):
+        cls._value = None if cls._get_facing_fraction else cls._get_facing_fraction(query.start_time - cls._lead_in_seconds, time.time())
+PersonFacingRobot._setup(
     "person_facing_robot_fraction",
-    "The fraction of time, from 0.0 to 1.0, that a person was facing you during the latest human utterance "
-    "and the moment just before it. Detection can miss faces, so low values are weaker evidence than high ones.",
-    lambda situation, query: situation.facing_fraction(query.start_time - FACING_LEAD_IN_SECONDS, time.time()),
+    ("The fraction of time, from 0.0 to 1.0, that a person was facing you during the latest human utterance and the moment just before it. "
+    "Detection can miss faces, so low values are weaker evidence than high ones.")
+
 )
 
-QUIET_UNTIL_NAMED = SituationField(
+class QuietUntilNamed(SituationField):
+    @classmethod
+    def set_enabled(cls, enable:bool):
+        cls._value = enable
+QuietUntilNamed._setup(
     "quiet_until_named",
     "Whether you have been asked to be quiet, in words or in some other way, and have not been addressed by name since.",
-    lambda situation, query: situation.quiet_until_named_since is not None,
-)
-
-ROBOT_POSTURE = SituationField(
-    "robot_posture",
-    "Your current body posture, e.g. Standing, Sitting or Crouching.",
-    lambda situation, query: situation.robot_posture,
 )
 
 
@@ -112,7 +79,7 @@ def format_situation_instructions(fields:List[SituationField]) -> str:
         "",
         "After each human utterance, a system message describes the current situation. It contains:",
     ]
-    lines += [f"- {f.name}: {f.description}" for f in fields]
+    lines += [f"- {f.get_name()}: {f.get_description()}" for f in fields]
     lines += [
         "A value of unknown means the information is not available.",
         "",
@@ -137,18 +104,19 @@ def _format_value(value) -> str:
     return str(value)
 
 
-def format_situation_message(fields:List[SituationField], situation:Situation, query:Query) -> str:
+def format_situation_message(fields:List[SituationField], query:Query) -> str:
     values = []
     for f in fields:
         try:
-            value = f.get_value(situation, query)
+            f._on_query_start(query)
+            value = f.get_value()
         except Exception:
             value = None
-        values.append(f"{f.name}={_format_value(value)}")
+        values.append(f"{f.get_name()}={_format_value(value)}")
     return "Situation at the latest human utterance: " + "; ".join(values) + "."
 
 def format_situation_field_name_list(fields:List[SituationField]):
-    names = [sf.name for sf in fields]
+    names = [sf.get_name() for sf in fields]
     if not names:
         return ""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]

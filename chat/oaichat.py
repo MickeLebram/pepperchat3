@@ -13,7 +13,7 @@ import numpy as np
 from websocket import WebSocketApp
 from syslogger import syslogger
 from chat.query import Query
-from chat.situation import Situation, SituationField, format_situation_instructions, format_situation_message
+from chat.situation import SituationField, format_situation_instructions, format_situation_message
 from chat.instruction_module import InstructionModule, ToolResult
 
 
@@ -40,7 +40,7 @@ def _collect_situation_fields(modules:List[InstructionModule]) -> List[Situation
     fields:List[SituationField] = []
     for module in modules:
         for f in module.situation_fields:
-            if f.name not in [existing.name for existing in fields]:
+            if f not in fields:
                 fields.append(f)
     return fields
 
@@ -74,7 +74,6 @@ class OaiChat:
                  voice="", #ex. sage
                  response_audio_callback: Callable[[int, int, np.ndarray], None] = None,
                  modules: List[InstructionModule] = [], # System instruction sections with their tools, in prompt order
-                 situation: Situation = None, # Kept up to date by the app; sent to the model after each utterance
                 ):
         def on_pcm16_frames(sample_rate:int, channel_cnt:int, frames:np.ndarray):
             if self.state != self.STATE_SENDING_SPEECH:
@@ -115,7 +114,6 @@ class OaiChat:
         self.listening_state_change_callbacks:List[Callable[[bool], None]] = []
         self.intermediate_response_text_callbacks:List[Callable[[str], None]] = []
         self.response_audio_callback = response_audio_callback
-        self.situation = situation or Situation()
         self._response_has_text = False
         # (call_id, result) for the tool calls of the current response
         self._pending_tool_calls:List[Tuple[str, Future]] = []
@@ -222,17 +220,18 @@ class OaiChat:
             try:
                 def try_set_query_done():
                     q = self._cur_query
+                    syslogger.debug(str(q))
                     if q.done or q.canceled:
                         return
                     if q.response_done and q.query_transcript:
                         q.done = True
-                        q.duration = time.time() - self._cur_query.start_time
+                        q.duration = time.time() - q.start_time
                         for cbk in self.query_update_callbacks:
-                            cbk(self._cur_query)
+                            cbk(q)
                     self._set_state(self.STATE_IDLE)
 
                 evt = json.loads(message)
-                syslogger.debug(f"EVENT:{(time.time() - self._cur_query.start_time):.1f} {json.dumps(evt)}")
+                #syslogger.debug(f"EVENT:{(time.time() - self._cur_query.start_time):.1f} {json.dumps(evt)}")
 
                 t = evt.get("type", "")
                 if t == "error":
@@ -245,8 +244,7 @@ class OaiChat:
                 elif t == "input_audio_buffer.committed":
                     # The audio item is already in the conversation, so the situation ends up right after it
                     if self._situation_fields:
-                        situation_text = format_situation_message(
-                            self._situation_fields, self.situation.snapshot(), self._cur_query)
+                        situation_text = format_situation_message(self._situation_fields, self._cur_query)
                         self._send_item({
                             "type": "message",
                             "role": "system",
@@ -283,10 +281,16 @@ class OaiChat:
                     output_items = evt.get("response", {}).get("output", [])
                     has_message = any(item.get("type") == "message" for item in output_items)
                     query = self._cur_query
-                    self._notify_response_done(query, spoke=has_message and not query.canceled)
+
+                    for module in self.modules:
+                        try:
+                            module.response_done(query)
+                        except Exception:
+                            syslogger.exception(f"response_done failed in {type(module).__name__}")
 
                     # Tool results can only be followed by a new response once the current one is done
-                    pending, self._pending_tool_calls = self._pending_tool_calls, []
+                    pending = self._pending_tool_calls
+                    self._pending_tool_calls = []
                     if not pending:
                         query.response_done = True
                         try_set_query_done()
@@ -297,7 +301,6 @@ class OaiChat:
                         for call_id, future in pending:
                             result:ToolResult = future.result()
                             results.append(result)
-                            self._apply_situation_updates(result.situation_updates)
                             self._send_item({
                                 "type": "function_call_output",
                                 "call_id": call_id,
@@ -306,18 +309,14 @@ class OaiChat:
                             if not query.canceled:
                                 for item in result.followup_items:
                                     self._send_item(item)
-                        silent = any(result.silent for result in results)
-                        if silent:
-                            query.silent = True
-                        # If the response was only tool calls, let the model say something about them,
-                        # unless it chose not to respond
-                        needs_response = ((not has_message and not silent)
-                                          or any(result.needs_response for result in results))
+                        # If the response was only tool calls, let the model say something about them, unless it chose not to respond
+                        needs_response = (not has_message and not query.ignored) or any(result.needs_response for result in results)
                         if needs_response and not query.canceled:
                             self._send_data({"type": "response.create"})
                         elif query is self._cur_query:
                             query.response_done = True
                             try_set_query_done()
+
 
                     if all(future.done() for _, future in pending):
                         finish_tool_calls()
@@ -396,7 +395,9 @@ class OaiChat:
             future.set_result(ToolResult(output))
             return future
 
+        syslogger.debug(str({"name":name, "args":arguments}))
         query = self._cur_query
+        query.tool_calls[name]=arguments
         module = self._tool_modules.get(name)
         if module is None:
             return completed({"status": "error", "message": f"Unknown tool: {name}"})
@@ -406,31 +407,16 @@ class OaiChat:
             args = json.loads(arguments)
         except Exception as e:
             return completed({"status": "error", "message": f"Invalid arguments: {e}"})
-        situation = self.situation.snapshot()
 
         def run() -> ToolResult:
             try:
-                return module.handle_tool_call(name, args, situation, query)
+                return module.handle_tool_call(name, args, query)
             except Exception as e:
                 syslogger.exception(f"Tool call {name} failed")
                 return ToolResult({"status": "error", "message": str(e)})
 
         return self._tool_executor.submit(run)
 
-    def _apply_situation_updates(self, updates:dict):
-        if updates:
-            try:
-                self.situation.update(**updates)
-            except Exception:
-                syslogger.exception(f"Situation update {updates} failed")
-
-    def _notify_response_done(self, query:Query, spoke:bool):
-        situation = self.situation.snapshot()
-        for module in self.modules:
-            try:
-                self._apply_situation_updates(module.response_done(situation, query, spoke))
-            except Exception:
-                syslogger.exception(f"response_done failed in {type(module).__name__}")
 
     def push_pcm16_frames(self, sample_rate:int, channel_cnt:int, frames:np.ndarray):
         if self._listening:

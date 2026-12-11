@@ -62,6 +62,8 @@ class AnimationManager:
     _speech_animations_by_posture:Dict[str,List[str]] = {}
     @classmethod
     def run_animation(cls, animation:Animation):
+        if not api.robot_client.robot_connected():
+            return
         cls._starting.wait_clear()
         cls._starting.set()
         def doit():
@@ -93,6 +95,8 @@ class AnimationManager:
             Uses body language when no other animation is running
             Blocking until speech is done, just as ALAnimatedSpeech.say() does
         """
+        if not api.robot_client.robot_connected():
+            return
         api.ALTextToSpeech.stopAll()
         cls._animating_speech.wait_clear()
         speech_done = threading.Event()

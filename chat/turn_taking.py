@@ -1,6 +1,7 @@
 import textwrap
 from chat.instruction_module import InstructionModule, ToolResult
 from chat import situation
+from chat.query import Query
 
 
 IGNORE_UTTERANCE_TOOL = {
@@ -40,9 +41,9 @@ class GroupTurnTaking(InstructionModule):
     def __init__(self, robot_name:str):
         super().__init__(
             situation_fields=[
-                situation.TIME_SINCE_ROBOT_SPEECH_END, 
-                situation.PERSON_FACING_ROBOT,
-                situation.QUIET_UNTIL_NAMED
+                situation.TimeSinceRobotSpeechEnd, 
+                situation.PersonFacingRobot,
+                situation.QuietUntilNamed
             ],
             tools=[IGNORE_UTTERANCE_TOOL, STAY_QUIET_UNTIL_NAMED_TOOL],
         )
@@ -64,8 +65,8 @@ class GroupTurnTaking(InstructionModule):
 
             2. **Situation:** Consider {
                 situation.format_situation_field_name_list([
-                    situation.TIME_SINCE_ROBOT_SPEECH_END, 
-                    situation.PERSON_FACING_ROBOT
+                    situation.TimeSinceRobotSpeechEnd, 
+                    situation.PersonFacingRobot
                 ])} in the situation message.
 
             Treat the situation information as supporting evidence, not strict requirements.
@@ -94,7 +95,7 @@ class GroupTurnTaking(InstructionModule):
             When someone asks you to be quiet, stop talking or leave them alone, call
             {STAY_QUIET_UNTIL_NAMED_TOOL['name']}. You may acknowledge it with one or two words, e.g. "Okay."
 
-            While {situation.QUIET_UNTIL_NAMED.name} is true in the situation message:
+            While {situation.QuietUntilNamed.get_name()} is true in the situation message:
             - Call {IGNORE_UTTERANCE_TOOL['name']} for every utterance, including follow-ups, questions and
               remarks that seem to be meant for you.
             - Respond only if the latest utterance contains your name, {robot_name}. Then just
@@ -106,19 +107,20 @@ class GroupTurnTaking(InstructionModule):
             language. Do not add status remarks such as "I'm quiet now" or "I'm back".
         """)
 
-    def handle_tool_call(self, name, args, situation, query):
+    def handle_tool_call(self, name, args, query:Query):
         if name == STAY_QUIET_UNTIL_NAMED_TOOL["name"]:
-            # The start time is the utterance's, so the acknowledgement in this query doesn't end the quiet state
-            return ToolResult({"status": "ok"}, situation_updates={"quiet_until_named_since": query.start_time})
+            situation.QuietUntilNamed.set_enabled(True)
+            return ToolResult({"status": "ok"})
         if name == IGNORE_UTTERANCE_TOOL["name"]:
-            return ToolResult({"status": "ok"}, silent=True)
-        return super().handle_tool_call(name, args, situation, query)
+            query.ignored = True
+            return ToolResult({"status": "ok"})
+        return super().handle_tool_call(name, args, query)
 
-    def response_done(self, situation, query, spoke):
-        # Speaking to a later utterance means the robot was named, which ends the quiet state
-        if (spoke and situation.quiet_until_named_since is not None and query.start_time > situation.quiet_until_named_since):
-            return {"quiet_until_named_since": None}
-        return {}
+
+    def response_done(self, query:Query):
+        if query.response_text and not query.canceled and STAY_QUIET_UNTIL_NAMED_TOOL["name"] not in query.tool_calls: 
+            situation.QuietUntilNamed.set_enabled(False)
+
 
 
 class OneOnOneTurnTaking(InstructionModule):

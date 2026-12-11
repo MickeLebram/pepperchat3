@@ -35,7 +35,7 @@ class LookInstruction(InstructionModule):
     def tool_call_started(self, name):
         return self.confirmation_phrase
 
-    def handle_tool_call(self, name, args, situation, query):
+    def handle_tool_call(self, name, args, query):
         # The model always needs a new response to react to the image (or the failure)
         try:
             jpeg = self.image_capture_callback()

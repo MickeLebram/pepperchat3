@@ -11,7 +11,6 @@ import pcm_utils
 import subtitles
 from chat.oaichat import OaiChat
 from chat.query import Query
-from chat.situation import Situation
 from chat.turn_taking import GroupTurnTaking
 from chat.actions_instruction import ActionsInstruction
 from chat.look_instruction import LookInstruction
@@ -22,7 +21,8 @@ import utils
 from PIL import Image
 import io
 import animation_collection
-
+from face_detection import facing_timeline
+import chat.situation
 
 def main():
     syslogger.debug("main")
@@ -50,16 +50,16 @@ def main():
         for sensor in data:
             bodypart, touched = sensor[:2]
             if touched and bodypart == "Head":
-                # Several touch events can arrive for one touch, so tell the model only once
+                # Several touch events can arrive for one touch
                 if time.time() - last_head_touch_time > 2:
                     syslogger.info("Head touched, please be quiet")
                     #mute_mic_a_while(3)
                     oai.cancel_current()
                     pts.stop_talking()
-                    situation.update(quiet_until_named_since=time.time())
                     oai.add_system_message(
                         "The user made a non verbal request for you to stop talking. "
                     )
+                    chat.situation.QuietUntilNamed.set_enabled(True)
                 last_head_touch_time = time.time()
     api.event.TouchChanged.subscribe(ontouch)
 
@@ -105,16 +105,16 @@ def main():
         image.save(file)
         return open(file, "br").read()
 
-    # Fields left as None are sent to the model as unknown
-    situation = Situation()
 
     def run_face_detection():
         # Face detection mainly finds faces turned towards the camera, so it works as a facing detector.
         # It reports about 10 times per second while a face is visible, and once with no faces when it's lost
         name = "PepperchatFacing"
         api.ALFaceDetection.subscribe(name)
-        api.event.FaceDetected.subscribe(lambda faces: situation.record_facing(bool(faces)))
         cleanups.append(lambda: api.ALFaceDetection.unsubscribe(name))
+        #api.event.FaceDetected.subscribe(lambda faces: situation.record_facing(bool(faces)))
+        api.event.FaceDetected.subscribe(lambda faces: facing_timeline.record_facing(bool(faces)))
+        chat.situation.PersonFacingRobot.set_provider(facing_timeline.get_facing_fraction)
 
     run_face_detection()
 
@@ -127,7 +127,6 @@ def main():
             ActionsInstruction(list(actions.keys()), perform_robot_action),
             LookInstruction(get_head_cam_image),
         ],
-        situation=situation,
     )
     oai.query_update_callbacks.append(on_query_update)
     oai.intermediate_response_text_callbacks.append(pts.push_text)
@@ -143,7 +142,7 @@ def main():
             while True:
                 try:
                     brightness = 1 if oai.is_listening() else .15
-                    color = (0, brightness, 0) if situation.is_facing() else (0, 0, brightness)
+                    color = (0, brightness, 0) if facing_timeline.is_facing() else (0, 0, brightness)
                     # Refresh now and then, in case something else (e.g. an animation) changed the eyes
                     if color != prev_color or time.time() - prev_update > 1:
                         api.ALLeds.fadeRGB("FaceLeds", *color, .1)
@@ -158,13 +157,12 @@ def main():
             api.ALAutonomousBlinking.setEnabled(True)
         cleanups.append(cleanup)
     run_eye_feedback()
-
     def muter():
         was_speaking = False
         while True:
             speaking = pts.speaking
             if was_speaking and not speaking:
-                situation.robot_speech_end_time = time.time()
+                chat.situation.TimeSinceRobotSpeechEnd.speech_ended()
             was_speaking = speaking
             if oai.state == oai.STATE_RECEIVING_RESPONSE or pts.speaking:
                 mute_mic_a_while(.2)

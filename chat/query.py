@@ -9,7 +9,8 @@ class Query:
         self.done = False
         self.duration = 0
         self.canceled = False
-        self.silent = False # The model decided the utterance was not directed at it
+        self.ignored = False # The model decided the utterance was not directed at it
+        self.tool_calls = {}
     def __str__(self):
         return str(self.__dict__)
     @property

@@ -8,6 +8,8 @@ _common_onboard = {
 }
 
 def get_robot_animations(robot_name:str)->List[Animation]:
+    if not robot_name:
+        return []
     ret = [OnboardAnimation(name, path) for name, path in _common_onboard.items()]
     if robot_name.lower() == "pepper":
         ret.append(OnboardAnimation("dance", "animations/Stand/Waiting/FunnyDancer_1"))

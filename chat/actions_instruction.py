@@ -58,9 +58,8 @@ class ActionsInstruction(InstructionModule):
         )
         self.action_callback = action_callback
 
-    def handle_tool_call(self, name, args, situation, query):
+    def handle_tool_call(self, name, args, query):
         action = args["action"]
         if self.action_callback(action):
             return ToolResult({"status": "ok", "action": action})
-        return ToolResult({"status": "not_performed", "action": action,
-                           "message": "The action can't be performed right now."})
+        return ToolResult({"status": "not_performed", "action": action, "message": "The action can't be performed right now."})
