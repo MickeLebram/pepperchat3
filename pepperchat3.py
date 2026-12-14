@@ -23,6 +23,7 @@ import io
 import animation_collection
 from face_detection import facing_timeline
 import chat.situation
+import exit_cleaner
 
 def main():
     syslogger.debug("main")
@@ -30,13 +31,11 @@ def main():
     robot = api.ALSystem.robotName()
     print("robot", robot)
 
-    cleanups:List[Callable[[], None]] = [] # Called before exit
-    IS_NAO = robot == "nao"
-    IS_PEPPER = robot == "pepper"
-    if IS_NAO:
+    
+    if robot == "nao":
         api.ALMemory.insertData("NaoSchool/Disabled", True)
         api.ALAutonomousLife.stopFocus()
-        cleanups.append(lambda: api.ALMemory.insertData("NaoSchool/Disabled", False))
+        exit_cleaner.add(lambda: api.ALMemory.insertData("NaoSchool/Disabled", False))
 
     pts = PepperTextSpeaker(subtitles.SubtitleServer())
 
@@ -111,8 +110,7 @@ def main():
         # It reports about 10 times per second while a face is visible, and once with no faces when it's lost
         name = "PepperchatFacing"
         api.ALFaceDetection.subscribe(name)
-        cleanups.append(lambda: api.ALFaceDetection.unsubscribe(name))
-        #api.event.FaceDetected.subscribe(lambda faces: situation.record_facing(bool(faces)))
+        exit_cleaner.add(lambda: api.ALFaceDetection.unsubscribe(name))
         api.event.FaceDetected.subscribe(lambda faces: facing_timeline.record_facing(bool(faces)))
         chat.situation.PersonFacingRobot.set_provider(facing_timeline.get_facing_fraction)
 
@@ -123,7 +121,6 @@ def main():
         conversation_prompt=config.get_prompt(),
         modules=[
             GroupTurnTaking(robot_name=robot.capitalize() if robot else "Pepper"),
-            # ActionsInstruction(["wave", "shake your head", "dance", "play air guitar"], perform_robot_action),
             ActionsInstruction(list(actions.keys()), perform_robot_action),
             LookInstruction(get_head_cam_image),
         ],
@@ -152,10 +149,8 @@ def main():
                     traceback.print_exc()
                 time.sleep(.1)
         threading.Thread(target=loop, daemon=True).start()
+        exit_cleaner.add(lambda: api.ALAutonomousBlinking.setEnabled(True))
 
-        def cleanup():
-            api.ALAutonomousBlinking.setEnabled(True)
-        cleanups.append(cleanup)
     run_eye_feedback()
     def muter():
         was_speaking = False
@@ -174,8 +169,7 @@ def main():
     try:
         gui.run(oai)
     finally:
-        for cleanup in cleanups:
-            cleanup()
+        exit_cleaner.clean()
 
 if __name__ == "__main__":
     main()
