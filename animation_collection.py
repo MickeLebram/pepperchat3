@@ -12,7 +12,8 @@ def get_robot_animations(robot_name:str)->List[Animation]:
         return []
     ret = [OnboardAnimation(name, path) for name, path in _common_onboard.items()]
     if robot_name.lower() == "pepper":
-        ret.append(OnboardAnimation("dance", "animations/Stand/Waiting/FunnyDancer_1"))
+        import pepper_custom_animation
+        ret.extend(pepper_custom_animation.animations)
     elif robot_name.lower() == "nao":
         import nao_custom_animation
         ret.extend(nao_custom_animation.animations)
